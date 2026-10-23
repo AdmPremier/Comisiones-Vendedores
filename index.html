@@ -98,6 +98,23 @@ body.con-aviso nav{top:44px}
 .impl-titulo{font-size:15px;font-weight:600;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:12px}
 .impl-desc{font-size:13px;color:#555;margin-top:10px;padding-top:10px;border-top:1px solid #f0f0f0;white-space:pre-wrap}
 .impl-fecha{font-size:11px;color:#aaa;margin-top:8px}
+#print-area{display:none}
+@media print{
+  body>*:not(#print-area){display:none!important}
+  #print-area{display:block;color:#000;font-size:11px}
+  #print-area h1{font-size:16px;margin:0 0 2px}
+  #print-area .p-sub{color:#555;margin-bottom:12px}
+  #print-area table{width:100%;border-collapse:collapse}
+  #print-area th{text-align:left;border-bottom:1.5px solid #000;padding:4px 6px;font-size:10px;text-transform:uppercase}
+  #print-area td{padding:3px 6px;border-bottom:1px solid #ddd;vertical-align:top}
+  #print-area .r{text-align:right;white-space:nowrap}
+  #print-area tr.p-cab td{font-weight:700;background:#f2f2f2}
+  #print-area tr.p-hijo td{color:#444;font-size:10px}
+  #print-area tr.p-total td{font-weight:700;border-top:2px solid #000;border-bottom:none}
+  #print-area .p-nota{margin-top:10px;color:#555;font-size:10px}
+  #print-area tr{page-break-inside:avoid}
+  @page{margin:14mm}
+}
 </style>
 </head>
 <body>
@@ -129,6 +146,7 @@ body.con-aviso nav{top:44px}
 </div>
 <div id="modal"></div>
 <div id="modal2"></div>
+<div id="print-area"></div>
 
 <script>
 // ============================================================
@@ -1056,15 +1074,17 @@ async function verComisionVendedor(grupoId){
     const grupos=await sbFetch('liquidacion_vendedores?id=eq.'+grupoId+'&select=*');
     const g=grupos[0];
     if(!g)return;
-    const [detRows,revRows]=await Promise.all([
+    const [detRows,revRows,liqs]=await Promise.all([
       sbFetch('liquidacion_detalle?liquidacion_id=eq.'+g.liquidacion_id+'&vendedor_nombre=eq.'+encodeURIComponent(g.vendedor_nombre)+'&select=*'),
       sbFetch('liquidacion_sin_comision?liquidacion_id=eq.'+g.liquidacion_id+'&vendedor_nombre=eq.'+encodeURIComponent(g.vendedor_nombre)+'&select=*'),
+      sbFetch('liquidaciones?id=eq.'+g.liquidacion_id+'&select=mes,anio'),
     ]);
     const vendedor=findVendedor(g.vendedor_nombre);
     const pctVendedor=vendedor?vendedor.pct_comision:0;
 
     COMISION_CTX={};
-    COMISION_GRUPO={liquidacionId:g.liquidacion_id,vendedor:g.vendedor_nombre,pagado:!!g.pagado};
+    COMISION_GRUPO={liquidacionId:g.liquidacion_id,vendedor:g.vendedor_nombre,pagado:!!g.pagado,
+      periodo:liqs[0]?MESES[liqs[0].mes-1]+' '+liqs[0].anio:'',pct:pctVendedor};
     const filas=[];
     detRows.forEach(r=>{
       const key='d'+r.id;
@@ -1120,6 +1140,7 @@ async function verComisionVendedor(grupoId){
             }).join('');
           }).join('')}</tbody></table></div>
           <div style="text-align:right;display:flex;gap:8px;justify-content:flex-end">
+            <button onclick="imprimirComisionVendedor()" title="Versión resumida para imprimir">🖨 Imprimir</button>
             <button onclick="closeModal()">Cerrar</button>
             <button class="success" id="cguardar-btn" disabled onclick="guardarCambiosComision(${g.liquidacion_id})">Guardar cambios</button>
           </div>
@@ -1127,6 +1148,39 @@ async function verComisionVendedor(grupoId){
       </div>`;
     gruposRec.forEach(gr=>{if(gr.items.length>1)refrescarCabeceraRecibo(gr.i);});
   }catch(e){alert('Error: '+e.message);}
+}
+// Versión resumida para imprimir de lo que muestra el modal "comisión de este mes": Empresa, Fecha,
+// Cliente, Importe, Tipo y Comisión. Usa lo que está en pantalla (tipos ya elegidos); las filas sin
+// tipo todavía no tienen comisión y quedan afuera, con un aviso al pie. Un recibo aplicado a varios
+// documentos va una vez con el total que pagó el cliente y el detalle debajo.
+function imprimirComisionVendedor(){
+  const ctxDe=it=>COMISION_CTX[it.key];
+  let totImporte=0,totComision=0,sinTipo=0,html='';
+  const comisionDe=c=>{const r=calcularComisionTipo(c.current,c.importe,c.pct);return r?r.comision:0;};
+  COMISION_GRUPOS_REC.forEach(gr=>{
+    const conTipo=gr.items.filter(it=>ctxDe(it).current);
+    sinTipo+=gr.items.length-conTipo.length;
+    if(!conTipo.length)return;
+    const c0=ctxDe(gr.items[0]);
+    const comis=conTipo.reduce((a,it)=>a+comisionDe(ctxDe(it)),0);
+    totImporte+=gr.total;totComision+=comis;
+    const cab=(tipo)=>'<td>'+esc(c0.empresa||'')+'</td><td>'+fmtFecha(c0.fecha_pago)+'</td><td>'+esc(c0.cliente||'')+'</td><td class="r">'+fmt(gr.total)+'</td><td>'+tipo+'</td><td class="r">'+fmt(comis)+'</td>';
+    if(gr.items.length===1){html+='<tr>'+cab(esc(c0.current))+'</tr>';return;}
+    html+='<tr class="p-cab">'+cab('')+'</tr>';
+    conTipo.forEach(it=>{const c=ctxDe(it);
+      html+='<tr class="p-hijo"><td></td><td></td><td>↳ '+esc(String(c.documento||'').replace(/^(Saldo sin aplicar \(remanente\)) — .*/,'$1'))+' · aplicado '+fmt(c.importe)+'</td><td></td><td>'+esc(c.current)+'</td><td class="r">'+fmt(comisionDe(c))+'</td></tr>';});
+  });
+  const g=COMISION_GRUPO||{};
+  document.getElementById('print-area').innerHTML=
+    '<h1>'+esc(g.vendedor||'')+' — Comisión '+esc(g.periodo||'')+'</h1>'
+    +'<div class="p-sub">Magontex / Instatex · '+(g.pct!=null?g.pct+'% · ':'')+'impreso el '+new Date().toLocaleDateString('es-AR')+'</div>'
+    +'<table><thead><tr><th>Empresa</th><th>Fecha</th><th>Cliente</th><th class="r">Importe</th><th>Tipo</th><th class="r">Comisión</th></tr></thead><tbody>'
+    +(html||'<tr><td colspan="6">Sin comisiones definidas.</td></tr>')
+    +'<tr class="p-total"><td colspan="3">TOTAL</td><td class="r">'+fmt(totImporte)+'</td><td></td><td class="r">'+fmt(totComision)+'</td></tr></tbody></table>'
+    +(sinTipo>0?'<div class="p-nota">No incluye '+sinTipo+' pago'+(sinTipo>1?'s':'')+' pendiente'+(sinTipo>1?'s':'')+' de revisar (todavía sin tipo ni comisión).</div>':'');
+  const limpiar=()=>{document.getElementById('print-area').innerHTML='';window.removeEventListener('afterprint',limpiar);};
+  window.addEventListener('afterprint',limpiar);
+  window.print();
 }
 let COMISION_GRUPO=null;
 let COMISION_GRUPOS_REC=[];
