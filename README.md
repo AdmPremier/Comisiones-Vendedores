@@ -132,6 +132,16 @@ python -m http.server --directory "C:\Claude\Projects\Comisiones-Vendedores" 876
   (la casilla del recibo tilda/destilda todas sus líneas). Solo se agrupan recibos que existen en
   `recibos_pago`; los cargados a mano (N° de relleno `RE-X 0001-0000000`) no se agrupan. Pendiente en
   la tarea programada: no partir el pago en el Excel ni mandar el remanente a "Sin Comisión".
+- **Excel de Octubre 2026 en adelante** (hojas Resumen, Detalle, Sin Comisión, Excluidos y Medios de Pago):
+  la hoja Detalle trae **Importe del Recibo** (lo que pagó el cliente, repetido en cada fila del mismo
+  recibo), **Importe Aplicado** (la parte aplicada a ese documento; es `importe_pago` y la base del
+  cálculo) y **Observaciones** (ej. "incluye 22.541,40 sin aplicar"). Se guardan en
+  `liquidacion_detalle.importe_recibo` / `observaciones` (`sql/009_detalle_importe_recibo.sql`, correrlo
+  ANTES de cargar el Excel). El recibo se muestra por el Importe del Recibo (prioridad sobre
+  `recibos_pago`, que queda de respaldo). "Tipo Doc." viene como Factura/NOF y se guarda como A/B
+  (`normalizarTipoDoc`). En el modal del vendedor, una fila cuyo tipo no se tocó muestra la base y la
+  comisión guardadas del Excel (la tarea calcula la factura con neto/total, no con /1,21); si se cambia
+  el tipo, recalcula la app sobre el importe aplicado.
 - **Aviso de versión nueva** (8-oct-2026): barra azul fija arriba cuando hay una versión publicada
   distinta de la cargada (`chequearVersionNueva`, compara el index.html cada 60 s y al volver a la
   pestaña).

@@ -323,9 +323,14 @@ const ALIAS_SIN_COMISION={
 // Alias de la hoja "Detalle - Comisión Calculada" (formato de 4 hojas).
 const ALIAS_DETALLE_V1={
   vendedor:['vendedor'],empresa:['empresa'],fecha:['fecha'],cliente:['cliente'],nro_pago:['n de pago'],
-  tipo_doc:['tipo doc'],nro_documento:['n documento'],importe_pago:['importe del pago','importe'],
+  tipo_doc:['tipo doc'],nro_documento:['n documento'],
+  // Excel de Octubre 2026 en adelante: "Importe del Recibo" = lo que pagó el cliente e "Importe Aplicado"
+  // = la parte aplicada a ese documento (sobre la que se calcula la comisión). En los meses anteriores
+  // había una sola columna ("Importe del Pago" / "Importe"), que se sigue leyendo como importe aplicado.
+  importe_pago:['importe aplicado','importe del pago','importe'],importe_recibo:['importe del recibo'],
   neto_documento:['neto documento'],total_documento:['total documento'],
-  base_comisionable:['base comisionable'],pct_comision:['comision'],comision_a_pagar:['comision a pagar']
+  base_comisionable:['base comisionable'],pct_comision:['comision'],comision_a_pagar:['comision a pagar'],
+  observaciones:['observaciones']
 };
 function mapRowsByHeader(rawRows,headerKeyword,aliases,fallbackCols,requeridos=['vendedor','importe']){
   const headerIdx=findHeaderRowIdx(rawRows,headerKeyword);
@@ -350,6 +355,12 @@ function mapRowsByHeader(rawRows,headerKeyword,aliases,fallbackCols,requeridos=[
     out.push(obj);
   }
   return out;
+}
+// La tarea programada escribe "Factura" / "NOF" en Tipo Doc.; la app trabaja con los códigos A (factura)
+// y B (NOF) — los mismos que se eligen a mano en "Tipo" y que ya tienen cargados los meses anteriores.
+function normalizarTipoDoc(v){
+  const t=String(v||'').trim();
+  return {'factura':'A','nof':'B'}[normKey(t)]||t;
 }
 function normalizePct(v){
   // El Excel real guarda "% Comisión" como fracción (0.05 = 5%), no como "5". Cualquier
@@ -382,6 +393,8 @@ function parseWorkbook(wb){
   // Si no, es el formato nuevo (una sola hoja "Detalle" ya pulida a mano).
   const res=(scSheet||excSheet)?parseWorkbookV1(wb,detSheet,scSheet,excSheet):parseWorkbookV2(wb,detSheet);
   res.medios=parseMediosPago(wb);
+  // mismas claves en todas las filas de Detalle (el insert en bloque las necesita parejas)
+  res.detalle=res.detalle.map(r=>({importe_recibo:null,observaciones:null,...r}));
   return descartarVendedoresInactivos(res);
 }
 
@@ -448,9 +461,11 @@ function parseWorkbookV1(wb,detSheet,scSheet,excSheet){
     fecha_pago:parseFechaCell(r.fecha),
     cliente:String(r.cliente||'').trim(),
     nro_pago:String(r.nro_pago||'').trim(),
-    tipo_doc:String(r.tipo_doc||'').trim(),
+    tipo_doc:normalizarTipoDoc(r.tipo_doc),
     nro_documento:String(r.nro_documento||'').trim(),
     importe_pago:parseNum(r.importe_pago),
+    importe_recibo:(r.importe_recibo!==''&&r.importe_recibo!=null)?parseNum(r.importe_recibo):null,
+    observaciones:String(r.observaciones||'').trim()||null,
     neto_documento:parseNum(r.neto_documento),
     total_documento:parseNum(r.total_documento),
     base_comisionable:parseNum(r.base_comisionable),
@@ -628,7 +643,7 @@ function renderCargaPreview(){
   if(desconocidos.length)warns+='<div class="alert alert-red">Vendedor(es) en el Excel que no están en la tabla de vendedores: <b>'+desconocidos.map(esc).join(', ')+'</b>. Revisá el nombre exacto o agregalo en la tabla <code>vendedores</code> antes de confirmar (si confirmás igual, sus comisiones se guardan pero no van a sumar en la cuenta corriente hasta que coincida el nombre).</div>';
 
   prevEl.innerHTML=`
-    <p class="small">Formato detectado: ${sheetsFound.formatVersion==='v2'?'nuevo (una hoja "Detalle" pulida a mano)':'viejo (4 hojas)'}</p>
+    <p class="small">Formato detectado: ${sheetsFound.formatVersion==='v2'?'nuevo (una hoja "Detalle" pulida a mano)':'hojas separadas (Detalle, Sin Comisión y Excluidos)'}${detalle.some(r=>r.importe_recibo!=null)?' · trae "Importe del Recibo" (lo que pagó el cliente)':''}</p>
     <p class="small" style="margin-top:4px">${(PARSED.medios||[]).length?'💳 Medios de pago: <b>'+PARSED.medios.length+' recibos</b> ('+PARSED.medios.reduce((a,m)=>a+m.cheques.length,0)+' cheques/echeqs) — se podrá ver cómo pagó el cliente al tocar cada recibo.':'Sin hoja "Medios de Pago": los recibos de este mes no van a mostrar cómo pagó el cliente.'}</p>
     ${warns}
     <div class="grid4" style="margin:16px 0">
@@ -1067,6 +1082,18 @@ function calcTextoComision(tipo,importe,pct){
   const r=calcularComisionTipo(tipo,importe,pct);
   return r?fmt(r.comision)+' (base '+fmt(r.base)+')':'—';
 }
+// Base y comisión de una fila del modal: si el tipo no se tocó, lo que ya trae guardado del Excel
+// (la tarea calcula la base de una factura con neto/total del documento, no con /1,21); si se cambió el
+// tipo, el cálculo de la app sobre el importe aplicado.
+function comisionDeFila(c){
+  if(!c.current)return null;
+  if(c.origin==='detalle'&&c.current===c.original&&c.comisionGuardada!=null)return {base:c.baseGuardada,comision:c.comisionGuardada};
+  return calcularComisionTipo(c.current,c.importe,c.pct);
+}
+function textoComisionFila(c){
+  const r=comisionDeFila(c);
+  return r?fmt(r.comision)+' (base '+fmt(r.base)+')':'—';
+}
 let COMISION_CTX={};
 
 async function verComisionVendedor(grupoId){
@@ -1091,7 +1118,8 @@ async function verComisionVendedor(grupoId){
       const tipo=TIPOS_VALIDOS.includes(r.tipo_doc)?r.tipo_doc:'';
       COMISION_CTX[key]={origin:'detalle',rowId:r.id,liquidacion_id:g.liquidacion_id,vendedor_nombre:g.vendedor_nombre,
         empresa:r.empresa,fecha_pago:r.fecha_pago,cliente:r.cliente,nro_pago:r.nro_pago,documento:r.nro_documento,
-        importe:r.importe_pago,pct:r.pct_comision,original:tipo,current:tipo,
+        importe:r.importe_pago,recibo:r.importe_recibo,obs:r.observaciones,pct:r.pct_comision,original:tipo,current:tipo,
+        baseGuardada:r.base_comisionable,comisionGuardada:r.comision_a_pagar,
         aprobO:!!r.aprobado,aprobC:!!r.aprobado};
       filas.push(key);
     });
@@ -1107,7 +1135,7 @@ async function verComisionVendedor(grupoId){
     const hayAprobables=detRows.length>0;
     let recibos={};
     try{recibos=await cargarRecibosPago();}catch(e){/* sin datos de Odoo: se muestra la suma de lo aplicado */}
-    const gruposRec=agruparRecibos(filas.map(key=>({key,empresa:COMISION_CTX[key].empresa,nro_pago:COMISION_CTX[key].nro_pago,aplicado:COMISION_CTX[key].importe})),recibos);
+    const gruposRec=agruparRecibos(filas.map(key=>({key,empresa:COMISION_CTX[key].empresa,nro_pago:COMISION_CTX[key].nro_pago,aplicado:COMISION_CTX[key].importe,recibo:COMISION_CTX[key].recibo})),recibos);
     gruposRec.forEach((gr,i)=>{gr.items.forEach(it=>{COMISION_CTX[it.key].grp=gr.items.length>1?i:null;});gr.i=i;});
     COMISION_GRUPOS_REC=gruposRec;
 
@@ -1133,9 +1161,9 @@ async function verComisionVendedor(grupoId){
                 :fmt(gr.total)+(Math.abs(gr.total-(Number(c.importe)||0))>0.5?'<div class="small">aplicado '+fmt(c.importe)+'</div>':'');
               return `<tr id="crow-${key}" style="background:${colorFilaComision(c)}">
               <td style="text-align:center">${c.origin==='detalle'?`<input type="checkbox" id="caprob-${key}" style="width:auto" ${c.aprobC?'checked':''} onchange="onCambioAprobacion('${key}')">`:'<span class="small" title="Sin comisión definida: no se puede aprobar todavía">—</span>'}</td>
-              ${multi?'<td colspan="3"></td><td class="small" style="text-align:right">↳</td>':`<td>${esc(c.empresa)}</td><td>${fmtFecha(c.fecha_pago)}</td><td>${esc(c.cliente)}</td><td>${reciboLink(c.empresa,c.nro_pago)}</td>`}<td>${esc(c.documento)}</td><td>${impCelda}</td>
+              ${multi?'<td colspan="3"></td><td class="small" style="text-align:right">↳</td>':`<td>${esc(c.empresa)}</td><td>${fmtFecha(c.fecha_pago)}</td><td>${esc(c.cliente)}</td><td>${reciboLink(c.empresa,c.nro_pago)}</td>`}<td>${esc(c.documento)}${c.obs?'<div class="small" style="color:#b26a00;white-space:normal">'+esc(c.obs)+'</div>':''}</td><td>${impCelda}</td>
               <td><select id="ctipo-${key}" style="width:auto" onchange="onCambioTipoComision('${key}')">${opcionesTipo(c.original)}</select></td>
-              <td id="ccalc-${key}" class="small">${calcTextoComision(c.original,c.importe,c.pct)}</td>
+              <td id="ccalc-${key}" class="small">${textoComisionFila(c)}</td>
             </tr>`;
             }).join('');
           }).join('')}</tbody></table></div>
@@ -1156,7 +1184,7 @@ async function verComisionVendedor(grupoId){
 function imprimirComisionVendedor(){
   const ctxDe=it=>COMISION_CTX[it.key];
   let totImporte=0,totComision=0,sinTipo=0,html='';
-  const comisionDe=c=>{const r=calcularComisionTipo(c.current,c.importe,c.pct);return r?r.comision:0;};
+  const comisionDe=c=>{const r=comisionDeFila(c);return r?r.comision:0;};
   COMISION_GRUPOS_REC.forEach(gr=>{
     const conTipo=gr.items.filter(it=>ctxDe(it).current);
     sinTipo+=gr.items.length-conTipo.length;
@@ -1168,7 +1196,7 @@ function imprimirComisionVendedor(){
     if(gr.items.length===1){html+='<tr>'+cab(esc(c0.current))+'</tr>';return;}
     html+='<tr class="p-cab">'+cab('')+'</tr>';
     conTipo.forEach(it=>{const c=ctxDe(it);
-      html+='<tr class="p-hijo"><td></td><td></td><td>↳ '+esc(String(c.documento||'').replace(/^(Saldo sin aplicar \(remanente\)) — .*/,'$1'))+' · aplicado '+fmt(c.importe)+'</td><td></td><td>'+esc(c.current)+'</td><td class="r">'+fmt(comisionDe(c))+'</td></tr>';});
+      html+='<tr class="p-hijo"><td></td><td></td><td>↳ '+esc(String(c.documento||'').replace(/^(Saldo sin aplicar \(remanente\)) — .*/,'$1'))+(c.obs?' ('+esc(c.obs)+')':'')+' · aplicado '+fmt(c.importe)+'</td><td></td><td>'+esc(c.current)+'</td><td class="r">'+fmt(comisionDe(c))+'</td></tr>';});
   });
   const g=COMISION_GRUPO||{};
   document.getElementById('print-area').innerHTML=
@@ -1226,7 +1254,7 @@ function onCambioTipoComision(key){
   const ctx=COMISION_CTX[key];
   if(!ctx)return;
   ctx.current=document.getElementById('ctipo-'+key).value;
-  document.getElementById('ccalc-'+key).innerHTML=calcTextoComision(ctx.current,ctx.importe,ctx.pct);
+  document.getElementById('ccalc-'+key).innerHTML=textoComisionFila(ctx);
   if(!ctx.current&&ctx.origin==='detalle'){ // pasa a "sin comisión": ya no puede estar aprobada
     ctx.aprobC=false;const cb=document.getElementById('caprob-'+key);if(cb)cb.checked=false;
   }
@@ -1739,16 +1767,20 @@ function agruparRecibos(items,recibos){
   const grupos=[],porClave={};
   items.forEach(it=>{
     const k=claveRecibo(it.empresa,it.nro_pago);
-    // solo se agrupan recibos reales de Odoo; los cargados a mano comparten un N° de relleno (RE-X 0001-0000000) y no son un mismo pago
-    if(!it.nro_pago||/0{7}$/.test(it.nro_pago)||!(recibos&&recibos[k])){grupos.push({items:[it]});return;}
+    // solo se agrupan recibos reales (con importe del recibo en el Excel o datos de Odoo); los cargados a mano
+    // comparten un N° de relleno (RE-X 0001-0000000) y no son un mismo pago
+    const real=it.nro_pago&&!/0{7}$/.test(it.nro_pago)&&(Number(it.recibo)>0||(recibos&&recibos[k]));
+    if(!real){grupos.push({items:[it]});return;}
     if(!porClave[k]){porClave[k]={clave:k,items:[]};grupos.push(porClave[k]);}
     porClave[k].items.push(it);
   });
   grupos.forEach(g=>{
     g.sumaAplicada=g.items.reduce((a,it)=>a+(Number(it.aplicado)||0),0);
+    // 1º el "Importe del Recibo" que trae el Excel (octubre en adelante), tal cual lo pagó el cliente
+    const delExcel=g.items.map(it=>Number(it.recibo)).find(n=>n>0);
     const r=g.clave&&recibos?recibos[g.clave]:null;
-    // el total de Odoo solo vale si cubre lo aplicado (si fuera menor, el recibo se repartió entre vendedores/filas ajenas)
-    g.total=(r&&r.importe!=null&&Number(r.importe)>=g.sumaAplicada-0.5)?Number(r.importe):g.sumaAplicada;
+    // 2º el importe de Odoo (recibos_pago), solo si cubre lo aplicado (si fuera menor, el recibo se repartió entre filas ajenas)
+    g.total=delExcel||((r&&r.importe!=null&&Number(r.importe)>=g.sumaAplicada-0.5)?Number(r.importe):g.sumaAplicada);
   });
   return grupos;
 }
@@ -1809,7 +1841,7 @@ async function verRecibosPeriodo(liquidacionId,vendedorId){
     const l=liqs[0];
     let recibos={};
     try{recibos=await cargarRecibosPago();}catch(e){/* sin datos de Odoo: se muestra la suma de lo aplicado */}
-    const gruposRec=agruparRecibos(rows.map(r=>({r,empresa:r.empresa,nro_pago:r.nro_pago,aplicado:r.importe_pago})),recibos);
+    const gruposRec=agruparRecibos(rows.map(r=>({r,empresa:r.empresa,nro_pago:r.nro_pago,aplicado:r.importe_pago,recibo:r.importe_recibo})),recibos);
     const filaRec=(r,fecha,imp,hijo)=>'<tr><td>'+(hijo?'':fmtFecha(r.fecha_pago))+'</td><td>'+(hijo?'':esc(r.empresa))+'</td><td>'+(hijo?'':esc(r.cliente))+'</td><td>'+(hijo?'<span class="small">↳</span>':reciboLink(r.empresa,r.nro_pago))+'</td><td>'+esc(r.tipo_doc)+'</td><td>'+imp+'</td><td>'+fmt(r.base_comisionable)+'</td><td>'+r.pct_comision+'%</td><td>'+fmt(r.comision_a_pagar)+'</td></tr>';
     const total=rows.reduce((a,r)=>a+(r.comision_a_pagar||0),0);
     const base=rows.reduce((a,r)=>a+(r.base_comisionable||0),0);
