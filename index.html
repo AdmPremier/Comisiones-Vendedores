@@ -510,6 +510,22 @@ function parseWorkbookV1(wb,detSheet,scSheet,excSheet){
     }
   });
 
+  // Lo que el cliente pagó y no se aplicó a ningún documento (Importe del Recibo − suma de lo aplicado) también
+  // se comisiona: entra como una línea más del mismo recibo, "a revisar", para elegir si va como Factura (A) o NOF (B).
+  const porRecibo={};
+  detalle.forEach(r=>{
+    if(!(r.importe_recibo>0)||!r.nro_pago)return;
+    const k=normKey(r.empresa)+'|'+r.nro_pago;
+    const g=porRecibo[k]||(porRecibo[k]={ref:r,total:r.importe_recibo,usado:0});
+    g.usado+=r.importe_pago;
+  });
+  sinComision.forEach(r=>{const g=porRecibo[normKey(r.empresa)+'|'+r.nro_pago];if(g)g.usado+=r.importe;});
+  Object.values(porRecibo).forEach(g=>{
+    const resto=Math.round((g.total-g.usado)*100)/100;
+    if(resto>0.5)sinComision.push({vendedor_nombre:g.ref.vendedor_nombre,empresa:g.ref.empresa,fecha_pago:g.ref.fecha_pago,cliente:g.ref.cliente,
+      nro_pago:g.ref.nro_pago,motivo:'Comisión sin definir todavía — Saldo sin aplicar (remanente)',importe:resto,aplica:''});
+  });
+
   const excluidos=excluidosRaw.map(r=>({
     cliente:String(r.cliente||'').trim(),
     motivo:String(r.motivo||'').trim(),
@@ -1157,7 +1173,7 @@ async function verComisionVendedor(grupoId){
               <td class="small" style="font-weight:400;white-space:normal">Pago del cliente, aplicado a ${gr.items.length} conceptos</td><td>${fmt(gr.total)}</td><td></td><td></td></tr>`:'';
             return cab+gr.items.map(it=>{
               const key=it.key,c=COMISION_CTX[key];
-              const impCelda=multi?'<span class="small">aplicado </span>'+fmt(c.importe)
+              const impCelda=multi?'<span class="small">'+(/^Saldo sin aplicar/.test(c.documento||'')?'sin aplicar ':'aplicado ')+'</span>'+fmt(c.importe)
                 :fmt(gr.total)+(Math.abs(gr.total-(Number(c.importe)||0))>0.5?'<div class="small">aplicado '+fmt(c.importe)+'</div>':'');
               return `<tr id="crow-${key}" style="background:${colorFilaComision(c)}">
               <td style="text-align:center">${c.origin==='detalle'?`<input type="checkbox" id="caprob-${key}" style="width:auto" ${c.aprobC?'checked':''} onchange="onCambioAprobacion('${key}')">`:'<span class="small" title="Sin comisión definida: no se puede aprobar todavía">—</span>'}</td>
