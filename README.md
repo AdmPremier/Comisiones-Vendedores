@@ -142,6 +142,14 @@ python -m http.server --directory "C:\Claude\Projects\Comisiones-Vendedores" 876
   (`normalizarTipoDoc`). En el modal del vendedor, una fila cuyo tipo no se tocó muestra la base y la
   comisión guardadas del Excel (la tarea calcula la factura con neto/total, no con /1,21); si se cambia
   el tipo, recalcula la app sobre el importe aplicado.
+- **Excel de Noviembre 2026 (liquidación "por pago")**: la tarea pasó a una fila por RECIBO, con base sobre el
+  Importe Recibo completo (Factura = Importe/1,21, NOF = importe 1:1) y sin "Importe Aplicado". Encabezados
+  nuevos: `N° Pago (Recibo)`, `Importe Recibo`, `Tipo Doc`, `N° Doc Representativo`, `Neto/Total (informativo)`,
+  `Base Comisionable`, `% Comision`, `Comision`. El lector (`ALIAS_DETALLE_V1`) acepta los dos juegos de nombres;
+  `mapRowsByHeader` ahora da prioridad al primer alias de la lista y asigna cada columna a un solo campo (así
+  "% Comision" y "Comision" no se pisan). Si no hay Importe Aplicado, el importe comisionado es el Importe Recibo.
+  La hoja "Medios de Pago" de noviembre viene sin cheque por cheque (columna "Detalle"): se guarda en
+  `recibos_pago.diario` (efectivo/transferencia) o `referencia` (cheque/echeq).
 - **Aviso de versión nueva** (8-oct-2026): barra azul fija arriba cuando hay una versión publicada
   distinta de la cargada (`chequearVersionNueva`, compara el index.html cada 60 s y al volver a la
   pestaña).

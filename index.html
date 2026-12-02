@@ -295,6 +295,10 @@ function findHeaderRowIdx(rawRows,firstColKeyword){
   for(let i=0;i<rawRows.length;i++){
     if(normKey(rawRows[i]&&rawRows[i][0])===nk)return i;
   }
+  // hojas que arrancan con otra columna (ej. "Medios de Pago" de noviembre empieza con Vendedor): se mira en las 3 primeras
+  for(let i=0;i<rawRows.length;i++){
+    if(rawRows[i]&&rawRows[i].slice(0,3).some(c=>normKey(c)===nk))return i;
+  }
   return -1; // no se encontró: el caller cae a asumir que la fila 0 es el encabezado
 }
 function mapRows(rawRows,cols,headerKeyword){
@@ -316,30 +320,36 @@ function mapRows(rawRows,cols,headerKeyword){
 // por nombre de columna en vez de por posición.
 const ALIAS_SIN_COMISION={
   vendedor:['vendedor'],empresa:['empresa'],fecha:['fecha'],cliente:['cliente'],
-  nro_pago:['n de pago'],categoria:['tipo doc'],nro_documento:['n documento'],
+  nro_pago:['n de pago','n pago'],categoria:['tipo doc'],nro_documento:['n documento'],
   importe:['importe'],pct:['comision'],motivo:['motivo'],tipo_ab:['a b','aplica'],
   base:['base comisionable'],comision:['comision a pagar']
 };
 // Alias de la hoja "Detalle - Comisión Calculada" (formato de 4 hojas).
 const ALIAS_DETALLE_V1={
-  vendedor:['vendedor'],empresa:['empresa'],fecha:['fecha'],cliente:['cliente'],nro_pago:['n de pago'],
-  tipo_doc:['tipo doc'],nro_documento:['n documento'],
-  // Excel de Octubre 2026 en adelante: "Importe del Recibo" = lo que pagó el cliente e "Importe Aplicado"
-  // = la parte aplicada a ese documento (sobre la que se calcula la comisión). En los meses anteriores
-  // había una sola columna ("Importe del Pago" / "Importe"), que se sigue leyendo como importe aplicado.
-  importe_pago:['importe aplicado','importe del pago','importe'],importe_recibo:['importe del recibo'],
-  neto_documento:['neto documento'],total_documento:['total documento'],
-  base_comisionable:['base comisionable'],pct_comision:['comision'],comision_a_pagar:['comision a pagar'],
+  vendedor:['vendedor'],empresa:['empresa'],fecha:['fecha'],cliente:['cliente'],nro_pago:['n de pago','n pago recibo','n pago'],
+  tipo_doc:['tipo doc'],nro_documento:['n documento','n doc representativo'],
+  // Excel de Octubre 2026: "Importe del Recibo" = lo que pagó el cliente e "Importe Aplicado" = la parte aplicada
+  // a ese documento (sobre la que se calcula la comisión). En los meses anteriores había una sola columna
+  // ("Importe del Pago" / "Importe"), que se sigue leyendo como importe aplicado. Desde noviembre la tarea
+  // liquida por PAGO completo (una fila por recibo, base = Importe Recibo): no hay "Importe Aplicado" y el
+  // importe sobre el que se comisiona es el mismo Importe Recibo (ver parseWorkbookV1).
+  importe_pago:['importe aplicado','importe del pago','importe'],importe_recibo:['importe del recibo','importe recibo'],
+  neto_documento:['neto documento','neto informativo'],total_documento:['total documento','total informativo'],
+  // "% Comision" y "Comision" se normalizan igual: cada columna se asigna a un solo campo, en orden (primero el %)
+  base_comisionable:['base comisionable'],pct_comision:['comision'],comision_a_pagar:['comision a pagar','comision'],
   observaciones:['observaciones']
 };
 function mapRowsByHeader(rawRows,headerKeyword,aliases,fallbackCols,requeridos=['vendedor','importe']){
   const headerIdx=findHeaderRowIdx(rawRows,headerKeyword);
   if(headerIdx<0)return mapRows(rawRows,fallbackCols,headerKeyword);
   const headers=(rawRows[headerIdx]||[]).map(h=>normKey(h));
-  const colIdx={};
+  const colIdx={},usadas=new Set();
   for(const [campo,nombres] of Object.entries(aliases)){
-    const i=headers.findIndex(h=>nombres.includes(h));
-    if(i>=0)colIdx[campo]=i;
+    // el primer alias de la lista que exista gana, y una columna alimenta un solo campo
+    for(const n of nombres){
+      const i=headers.findIndex((h,idx)=>h===n&&!usadas.has(idx));
+      if(i>=0){colIdx[campo]=i;usadas.add(i);break;}
+    }
   }
   // si falta algún campo clave no reconocemos el encabezado: se cae al mapeo posicional de siempre
   if(requeridos.some(c=>colIdx[c]===undefined))return mapRows(rawRows,fallbackCols,headerKeyword);
@@ -401,8 +411,11 @@ function parseWorkbook(wb){
 // Hoja opcional "Medios de Pago": una fila por cheque/echeq (o una sola fila si el recibo se pagó en
 // efectivo / transferencia). Se agrupa por (empresa, N° de pago) y se guarda en recibos_pago.
 const ALIAS_MEDIOS={
-  empresa:['empresa'],nro_pago:['n de pago'],fecha:['fecha'],cliente:['cliente'],
-  importe:['importe del pago','importe'],medio:['medio de pago','medio'],diario:['diario'],
+  empresa:['empresa'],nro_pago:['n de pago','n pago'],fecha:['fecha'],cliente:['cliente'],
+  importe:['importe del pago','importe recibo','importe'],medio:['medio de pago','medio'],diario:['diario'],
+  // noviembre en adelante: sin cheque por cheque; una sola fila por recibo con un texto "Detalle" (el diario si fue
+  // efectivo/transferencia, o "N doc(s) - bancos ... - venc ..." si fue cheque/echeq)
+  detalle:['detalle'],
   referencia:['referencia','memo'],cheque_nro:['n cheque','n de cheque','cheque'],banco:['banco'],
   fecha_cobro:['fecha de cobro'],importe_cheque:['importe cheque','importe del cheque']
 };
@@ -418,9 +431,12 @@ function parseMediosPago(wb){
     if(!nro||normKey(nro)==='total')return;
     const empresa=String(r.empresa||'').trim();
     const k=normKey(empresa)+'|'+nro;
+    const medio=String(r.medio||'').trim();
+    const detalle=String(r.detalle||'').trim()||null;
+    const conCheques=['cheque','echeq'].includes(normKey(medio));
     const rec=porRecibo[k]||(porRecibo[k]={empresa,nro_pago:nro,fecha:parseFechaCell(r.fecha),cliente:String(r.cliente||'').trim()||null,
-      importe:parseNum(r.importe),medio:String(r.medio||'').trim(),diario:String(r.diario||'').trim()||null,
-      referencia:String(r.referencia||'').trim()||null,cheques:[],fuente:'excel'});
+      importe:parseNum(r.importe),medio,diario:String(r.diario||'').trim()||(!conCheques?detalle:null),
+      referencia:String(r.referencia||'').trim()||(conCheques?detalle:null),cheques:[],fuente:'excel'});
     const numCh=String(r.cheque_nro||'').trim();
     if(numCh)rec.cheques.push({numero:numCh,banco:String(r.banco||'').trim(),fecha_cobro:parseFechaCell(r.fecha_cobro),importe:parseNum(r.importe_cheque)});
   });
@@ -451,7 +467,7 @@ function descartarVendedoresInactivos(res){
 }
 
 function parseWorkbookV1(wb,detSheet,scSheet,excSheet){
-  const detalleRaw=mapRowsByHeader(sheetRows(wb.Sheets[detSheet]),'Vendedor',ALIAS_DETALLE_V1,COLS_DETALLE_V1,['vendedor','importe_pago','comision_a_pagar']);
+  const detalleRaw=mapRowsByHeader(sheetRows(wb.Sheets[detSheet]),'Vendedor',ALIAS_DETALLE_V1,COLS_DETALLE_V1,['vendedor','comision_a_pagar']);
   const sinComisionRaw=scSheet?mapRowsByHeader(sheetRows(wb.Sheets[scSheet]),'Vendedor',ALIAS_SIN_COMISION,COLS_SIN_COMISION):[];
   const excluidosRaw=excSheet?mapRows(sheetRows(wb.Sheets[excSheet]),COLS_EXCLUIDOS,'Cliente'):[];
 
@@ -463,7 +479,7 @@ function parseWorkbookV1(wb,detSheet,scSheet,excSheet){
     nro_pago:String(r.nro_pago||'').trim(),
     tipo_doc:normalizarTipoDoc(r.tipo_doc),
     nro_documento:String(r.nro_documento||'').trim(),
-    importe_pago:parseNum(r.importe_pago),
+    importe_pago:parseNum((r.importe_pago!==''&&r.importe_pago!=null)?r.importe_pago:r.importe_recibo),
     importe_recibo:(r.importe_recibo!==''&&r.importe_recibo!=null)?parseNum(r.importe_recibo):null,
     observaciones:String(r.observaciones||'').trim()||null,
     neto_documento:parseNum(r.neto_documento),
