@@ -150,6 +150,13 @@ python -m http.server --directory "C:\Claude\Projects\Comisiones-Vendedores" 876
   "% Comision" y "Comision" no se pisan). Si no hay Importe Aplicado, el importe comisionado es el Importe Recibo.
   La hoja "Medios de Pago" de noviembre viene sin cheque por cheque (columna "Detalle"): se guarda en
   `recibos_pago.diario` (efectivo/transferencia) o `referencia` (cheque/echeq).
+- **Excel de Noviembre 2026, 2ª versión (2-dic-2026)**: el pago viene partido en `Importe (informativo)` +
+  `Retenciones (informativo)` = `Total (informativo)`, y `N° Documento(s)` trae TODAS las facturas/NOF que
+  cancela el pago (una por renglón dentro de la celda; se guardan separadas por coma). La comisión sigue
+  saliendo del `Importe Recibo` (sin retenciones); las retenciones se guardan en
+  `liquidacion_detalle.retenciones` (`sql/011`) y se muestran como "+ ret. $X = $total" debajo del importe
+  (modal del vendedor, recibos del estado de cuenta e impresión). "Neto/Total (informativo)" ya no se leen
+  como neto/total del documento (ahora son del pago).
 - **Aviso de versión nueva** (8-oct-2026): barra azul fija arriba cuando hay una versión publicada
   distinta de la cargada (`chequearVersionNueva`, compara el index.html cada 60 s y al volver a la
   pestaña).
