@@ -876,7 +876,7 @@ function imputarPagosHistorial(meses,pagos){
       const x=Math.min(resto,ap);
       if(x>0){m.pagado+=x;resto-=x;}
     });
-    if(resto>0.005)meses[meses.length-1].pagado+=resto;
+    if(resto>1)meses[meses.length-1].pagado+=resto; // centavos de redondeo no cuentan
   });
 }
 function celdasPeriodoHistorial(m){
