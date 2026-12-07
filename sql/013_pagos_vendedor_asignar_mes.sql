@@ -7,8 +7,8 @@ begin;
 
 -- Un pago = un mes
 update pagos_vendedor set liquidacion_id = 3 where liquidacion_id is null and id in (3, 2, 9, 13, 5);      -- Agosto
-update pagos_vendedor set liquidacion_id = 4 where liquidacion_id is null and id in (12, 10, 14, 11);      -- Septiembre
-update pagos_vendedor set liquidacion_id = 5 where liquidacion_id is null and id in (17, 18, 15, 19);      -- Octubre
+update pagos_vendedor set liquidacion_id = 4 where liquidacion_id is null and id in (12, 10, 11);          -- Septiembre
+update pagos_vendedor set liquidacion_id = 5 where liquidacion_id is null and id in (17, 18, 15, 19, 14);  -- Octubre (14 = Pascual "Adelanto Comisión OCT26")
 
 -- Marcos Fachinni, "Pago Ago-Sept 26" $182.908 = Ago $39.578 + Sep $143.330
 insert into pagos_vendedor (vendedor_nombre, fecha, importe, nota, registrado_por, liquidacion_id)
