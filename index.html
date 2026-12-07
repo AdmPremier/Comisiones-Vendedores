@@ -1614,15 +1614,28 @@ async function rVendedoresTab(){
     pagos.forEach(p=>{pagadoPorVendedor[p.vendedor_nombre]=(pagadoPorVendedor[p.vendedor_nombre]||0)+p.importe;});
 
     const vendedores=DB.vendedores.filter(v=>v.activo);
+    if(VEND_FILTRO&&!vendedores.some(v=>v.nombre_mostrar===VEND_FILTRO))VEND_FILTRO='';
     document.getElementById('mc').innerHTML=`
       <h2 class="section-title">Vendedores — Cuenta Corriente</h2>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+        <label for="vend-filtro" style="font-size:13px;color:#666">Vendedor:</label>
+        <select id="vend-filtro" style="width:auto;min-width:220px" onchange="filtrarVendedores(this.value)">
+          <option value="">Todos</option>${vendedores.map(v=>'<option value="'+esc(v.nombre_mostrar)+'"'+(v.nombre_mostrar===VEND_FILTRO?' selected':'')+'>'+esc(v.nombre_mostrar)+'</option>').join('')}
+        </select>
+      </div>
       <div class="table-wrap"><table><thead><tr><th>Vendedor</th><th>%</th><th>Comisión acumulada (aprobada)</th><th>Pagado</th><th>Saldo</th><th></th></tr></thead>
       <tbody>${vendedores.map(v=>{
         const acum=acumPorVendedor[v.nombre_mostrar]||0,pagado=pagadoPorVendedor[v.nombre_mostrar]||0,saldo=acum-pagado;
-        return '<tr><td>'+esc(v.nombre_mostrar)+'</td><td>'+v.pct_comision+'%</td><td>'+fmt(acum)+'</td><td>'+fmt(pagado)+'</td><td class="'+(saldo>0?'saldo-pos':'saldo-zero')+'">'+fmt(saldo)+'</td><td><button onclick="verVendedor('+v.id+')">Ver →</button></td></tr>';
+        return '<tr class="vend-fila" data-vendedor="'+esc(v.nombre_mostrar)+'"'+(VEND_FILTRO&&v.nombre_mostrar!==VEND_FILTRO?' style="display:none"':'')+'><td>'+esc(v.nombre_mostrar)+'</td><td>'+v.pct_comision+'%</td><td>'+fmt(acum)+'</td><td>'+fmt(pagado)+'</td><td class="'+(saldo>0?'saldo-pos':'saldo-zero')+'">'+fmt(saldo)+'</td><td><button onclick="verVendedor('+v.id+')">Ver →</button></td></tr>';
       }).join('')}</tbody></table></div>
     `;
   }catch(e){document.getElementById('mc').innerHTML='<div class="loading" style="color:#c00">Error: '+esc(e.message)+'</div>';}
+}
+// Filtro de la pestaña Vendedores: se recuerda al entrar a un vendedor y volver.
+let VEND_FILTRO='';
+function filtrarVendedores(nombre){
+  VEND_FILTRO=nombre||'';
+  document.querySelectorAll('tr.vend-fila').forEach(tr=>{tr.style.display=(!VEND_FILTRO||tr.dataset.vendedor===VEND_FILTRO)?'':'none';});
 }
 
 async function verVendedor(vendedorId){
