@@ -208,3 +208,8 @@ python -m http.server --directory "C:\Claude\Projects\Comisiones-Vendedores" 876
 - Login propio hardcodeado en el JS (`USERS`), sin autenticación real de Supabase — mismo patrón
   que la app de Hemkam-Laura. Alcanza para 2 usuarios, no lo uses para un dato más sensible sin
   revisar esto.
+- **Pagos con mes de comisión (7-dic-2026)**: cada pago registrado a un vendedor indica qué liquidación
+  paga (`pagos_vendedor.liquidacion_id`, `sql/012`, obligatorio en el formulario; si cubre varios meses
+  se registra en partes). La ficha del vendedor muestra Pagado y Saldo por período, y el Historial
+  muestra por período Pendiente de aprobar / Aprobado a pagar / Pagado. Pagos viejos sin mes: el
+  Historial los imputa a la comisión aprobada más vieja del vendedor y lo aclara debajo.

@@ -771,7 +771,7 @@ async function rHistorialTab(){
       sbFetch('liquidaciones?select=*&order=anio.desc,mes.desc'),
       sbFetch('liquidacion_vendedores?select=liquidacion_id,vendedor_nombre,estado,pagado'),
       sbFetch('liquidacion_detalle?select=liquidacion_id,vendedor_nombre,comision_a_pagar,aprobado'),
-      sbFetch('pagos_vendedor?select=vendedor_nombre,importe'),
+      sbFetch('pagos_vendedor?select=vendedor_nombre,importe,liquidacion_id'),
     ]);
     DB.liquidaciones=liqs;
     const recibos=contarRecibos(detalle);
@@ -792,7 +792,7 @@ async function rHistorialTab(){
         <div class="metric"><div class="metric-label">Aprobado a pagar</div><div class="metric-value" style="color:${kpi.aPagar<0?'#c62828':'#2a7a0a'}">${fmt(kpi.aPagar)}</div><div class="small">aprobado ${fmt(kpi.aprobado)} − pagado ${fmt(kpi.pagado)}</div></div>
         <div class="metric"><div class="metric-label">Pagado (pagos registrados)</div><div class="metric-value" style="color:#6a1b9a">${fmt(kpi.pagado)}</div></div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>Período</th><th>Estado (por vendedor)</th><th style="text-align:right">Pendiente de aprobar</th><th style="text-align:right">Aprobado a pagar</th><th style="text-align:right" title="Pagos registrados en Vendedores, imputados a la comisión aprobada más vieja de cada vendedor">Pagado (pagos registrados)</th><th>Cargado por</th><th>Fecha de carga</th><th></th></tr></thead>
+      <div class="table-wrap"><table><thead><tr><th>Período</th><th>Estado (por vendedor)</th><th style="text-align:right">Pendiente de aprobar</th><th style="text-align:right">Aprobado a pagar</th><th style="text-align:right" title="Pagos registrados en Vendedores para ese mes de comisión">Pagado (pagos registrados)</th><th>Cargado por</th><th>Fecha de carga</th><th></th></tr></thead>
       <tbody>${liqs.length===0?'<tr><td colspan="8" class="small" style="white-space:normal">Todavía no se cargó ninguna liquidación.</td></tr>':liqs.map(l=>`
         <tr style="cursor:pointer" onclick="verLiquidacion(${l.id})">
           <td><b>${MESES[l.mes-1]} ${l.anio}</b></td>
@@ -860,23 +860,29 @@ function calcHistorialMeses(liqs,grupos,detalle){
   });
   return meses;
 }
-// Los pagos registrados (pagos_vendedor) no dicen a qué mes corresponden: para ver "Pagado" por
-// período se imputan, por vendedor, a su comisión aprobada más vieja primero. Lo que sobra (pagos
-// mayores a todo lo aprobado: adelantos, comisiones de antes de agosto) va al período más reciente,
-// así la suma por período coincide con los totales de arriba.
+// "Pagado" por período: cada pago registrado dice qué mes de comisión paga (pagos_vendedor.liquidacion_id).
+// Los pagos viejos sin mes asignado se imputan, por vendedor, a su saldo aprobado más viejo (lo que
+// queda después de los pagos con mes); lo que sobra va al período más reciente, así la suma por
+// período coincide con los totales de arriba.
 function imputarPagosHistorial(meses,pagos){
-  meses.forEach(m=>{m.pagado=0;});
+  meses.forEach(m=>{m.pagado=0;m.pagadoEstimado=0;});
   if(!meses.length)return;
+  const porId={};meses.forEach(m=>{porId[m.id]=m;});
+  const yaPagado={}; // mes|vendedor → pagado con mes asignado
   const porVendedor={};
-  pagos.forEach(p=>{porVendedor[p.vendedor_nombre]=(porVendedor[p.vendedor_nombre]||0)+(Number(p.importe)||0);});
+  pagos.forEach(p=>{
+    const imp=Number(p.importe)||0,m=p.liquidacion_id!=null?porId[p.liquidacion_id]:null;
+    if(m){m.pagado+=imp;yaPagado[m.id+'|'+p.vendedor_nombre]=(yaPagado[m.id+'|'+p.vendedor_nombre]||0)+imp;}
+    else porVendedor[p.vendedor_nombre]=(porVendedor[p.vendedor_nombre]||0)+imp;
+  });
   Object.entries(porVendedor).forEach(([v,total])=>{
     let resto=total;
     meses.forEach(m=>{
-      const ap=m.aprobadoPorVendedor[v]||0;
+      const ap=Math.max(0,(m.aprobadoPorVendedor[v]||0)-(yaPagado[m.id+'|'+v]||0));
       const x=Math.min(resto,ap);
-      if(x>0){m.pagado+=x;resto-=x;}
+      if(x>0){m.pagado+=x;m.pagadoEstimado+=x;resto-=x;}
     });
-    if(resto>1)meses[meses.length-1].pagado+=resto; // centavos de redondeo no cuentan
+    if(resto>1){meses[meses.length-1].pagado+=resto;meses[meses.length-1].pagadoEstimado+=resto;} // centavos de redondeo no cuentan
   });
 }
 function celdasPeriodoHistorial(m){
@@ -886,7 +892,7 @@ function celdasPeriodoHistorial(m){
   const td=(v,color,extra)=>'<td style="text-align:right;color:'+color+'">'+fmt(v)+(extra||'')+'</td>';
   return td(m.porEstado.pendiente,m.porEstado.pendiente>0.5?'#f57f17':'#999')
     +td(aPagar,aPagar<-0.5?'#c62828':aPagar>0.5?'#2a7a0a':'#999',aprobado>0.5?'<div class="small">aprobado '+fmt(aprobado)+'</div>':'')
-    +td(m.pagado,m.pagado>0.5?'#6a1b9a':'#999');
+    +td(m.pagado,m.pagado>0.5?'#6a1b9a':'#999',m.pagadoEstimado>0.5?'<div class="small" title="Pagos registrados sin mes de comisión asignado: se imputaron a la comisión más vieja del vendedor">incluye '+fmt(m.pagadoEstimado)+' sin mes asignado</div>':'');
 }
 function calcKpisHistorial(meses,pagos){
   const pendiente=meses.reduce((a,m)=>a+m.porEstado.pendiente,0);
@@ -1629,8 +1635,11 @@ async function verVendedor(vendedorId){
       sbFetch('liquidacion_detalle?select=liquidacion_id,comision_a_pagar,base_comisionable&aprobado=eq.true&vendedor_nombre=eq.'+encodeURIComponent(v.nombre_mostrar)),
       sbFetch('pagos_vendedor?select=*&vendedor_nombre=eq.'+encodeURIComponent(v.nombre_mostrar)+'&order=fecha.desc'),
     ]);
+    DB.liquidaciones=liqsTodas;
     const porLiq={};
-    detalle.forEach(r=>{if(!porLiq[r.liquidacion_id])porLiq[r.liquidacion_id]={base:0,comision:0};porLiq[r.liquidacion_id].base+=r.base_comisionable;porLiq[r.liquidacion_id].comision+=r.comision_a_pagar;});
+    detalle.forEach(r=>{if(!porLiq[r.liquidacion_id])porLiq[r.liquidacion_id]={base:0,comision:0,pagado:0};porLiq[r.liquidacion_id].base+=r.base_comisionable;porLiq[r.liquidacion_id].comision+=r.comision_a_pagar;});
+    pagos.forEach(p=>{if(p.liquidacion_id!=null){if(!porLiq[p.liquidacion_id])porLiq[p.liquidacion_id]={base:0,comision:0,pagado:0};porLiq[p.liquidacion_id].pagado+=Number(p.importe)||0;}});
+    const sinMes=pagos.filter(p=>p.liquidacion_id==null);
     const liqsConDatos=liqsTodas.filter(l=>porLiq[l.id]);
     const totalAcum=liqsConDatos.reduce((a,l)=>a+porLiq[l.id].comision,0);
     const totalPagado=pagos.reduce((a,p)=>a+p.importe,0);
@@ -1649,12 +1658,13 @@ async function verVendedor(vendedorId){
 
       <h3 style="font-size:15px;font-weight:600;margin-bottom:4px">Liquidaciones aprobadas</h3>
       <p class="small" style="margin-bottom:10px">Tocá un período para ver los recibos que componen esa comisión.</p>
-      <div class="table-wrap" style="margin-bottom:20px"><table><thead><tr><th>Período</th><th>Base Comisionable</th><th>Comisión</th><th></th></tr></thead>
-      <tbody>${liqsConDatos.length===0?'<tr><td colspan="4" class="small" style="white-space:normal">Sin liquidaciones aprobadas todavía.</td></tr>':liqsConDatos.map(l=>'<tr style="cursor:pointer" onclick="verRecibosPeriodo('+l.id+','+v.id+')"><td><span class="link">'+MESES[l.mes-1]+' '+l.anio+'</span></td><td>'+fmt(porLiq[l.id].base)+'</td><td>'+fmt(porLiq[l.id].comision)+'</td><td><button style="font-size:12px;padding:4px 10px" onclick="event.stopPropagation();verRecibosPeriodo('+l.id+','+v.id+')">Ver recibos →</button></td></tr>').join('')}</tbody></table></div>
+      <div class="table-wrap" style="margin-bottom:20px"><table><thead><tr><th>Período</th><th>Base Comisionable</th><th>Comisión</th><th>Pagado</th><th>Saldo</th><th></th></tr></thead>
+      <tbody>${liqsConDatos.length===0?'<tr><td colspan="6" class="small" style="white-space:normal">Sin liquidaciones aprobadas todavía.</td></tr>':liqsConDatos.map(l=>{const x=porLiq[l.id],sl=x.comision-x.pagado;return '<tr style="cursor:pointer" onclick="verRecibosPeriodo('+l.id+','+v.id+')"><td><span class="link">'+MESES[l.mes-1]+' '+l.anio+'</span></td><td>'+fmt(x.base)+'</td><td>'+fmt(x.comision)+'</td><td>'+fmt(x.pagado)+'</td><td class="'+(sl>0.5?'saldo-pos':'saldo-zero')+'"'+(sl<-0.5?' style="color:#c62828"':'')+'>'+fmt(sl)+'</td><td><button style="font-size:12px;padding:4px 10px" onclick="event.stopPropagation();verRecibosPeriodo('+l.id+','+v.id+')">Ver recibos →</button></td></tr>';}).join('')}</tbody></table></div>
 
       <h3 style="font-size:15px;font-weight:600;margin-bottom:10px">Pagos registrados</h3>
-      <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Importe</th><th>Nota</th><th>Registrado por</th><th></th></tr></thead>
-      <tbody>${pagos.length===0?'<tr><td colspan="5" class="small" style="white-space:normal">Sin pagos registrados todavía.</td></tr>':pagos.map(p=>'<tr><td>'+fmtFecha(p.fecha)+'</td><td>'+fmt(p.importe)+'</td><td>'+esc(p.nota||'—')+'</td><td>'+esc(p.registrado_por||'—')+'</td><td><button style="font-size:12px;padding:4px 10px" onclick="editarPago('+p.id+','+v.id+')">Editar</button> <button class="danger" style="font-size:12px;padding:4px 10px" onclick="eliminarPago('+p.id+','+v.id+')">Eliminar</button></td></tr>').join('')}</tbody></table></div>
+      ${sinMes.length?'<div class="alert alert-red" style="margin-bottom:10px">'+sinMes.length+' pago'+(sinMes.length>1?'s':'')+' sin mes de comisión: tocá "Editar" y elegí qué mes paga. Si un pago cubrió varios meses, editalo con el importe de un mes y registrá otro pago por el resto.</div>':''}
+      <div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Mes que paga</th><th>Importe</th><th>Nota</th><th>Registrado por</th><th></th></tr></thead>
+      <tbody>${pagos.length===0?'<tr><td colspan="6" class="small" style="white-space:normal">Sin pagos registrados todavía.</td></tr>':pagos.map(p=>'<tr><td>'+fmtFecha(p.fecha)+'</td><td>'+textoMesPago(p.liquidacion_id)+'</td><td>'+fmt(p.importe)+'</td><td>'+esc(p.nota||'—')+'</td><td>'+esc(p.registrado_por||'—')+'</td><td><button style="font-size:12px;padding:4px 10px" onclick="editarPago('+p.id+','+v.id+')">Editar</button> <button class="danger" style="font-size:12px;padding:4px 10px" onclick="eliminarPago('+p.id+','+v.id+')">Eliminar</button></td></tr>').join('')}</tbody></table></div>
     `;
   }catch(e){document.getElementById('mc').innerHTML='<div class="loading" style="color:#c00">Error: '+esc(e.message)+'</div>';}
 }
@@ -1678,6 +1688,8 @@ function formPagoHtml(titulo,p,onSave){
       <div class="modal">
         <div class="modal-title">${titulo}</div>
         <div class="form-group"><label>Fecha</label><input id="pago-fecha" type="date" value="${esc(p.fecha)}"></div>
+        <div class="form-group"><label>Mes de comisión que paga</label><select id="pago-liq">${opcionesMesPago(p.liquidacion_id,p.saldos)}</select>
+          <div class="small" style="margin-top:4px">Si el pago cubre varios meses, registralo en partes (un pago por mes).</div></div>
         <div class="form-group"><label>Importe</label><input id="pago-importe" type="text" inputmode="decimal" placeholder="Ej: 27.812 o 27812,50" value="${esc(p.importe)}" oninput="previewImportePago()"><div id="pago-preview" class="small" style="margin-top:4px"></div></div>
         <div class="form-group"><label>Nota (opcional)</label><input id="pago-nota" type="text" value="${esc(p.nota)}"></div>
         <div id="pago-err" class="alert alert-red hidden"></div>
@@ -1693,16 +1705,46 @@ function leerFormPago(){
   const fecha=document.getElementById('pago-fecha').value;
   const importe=parseImporteAR(document.getElementById('pago-importe').value);
   const nota=document.getElementById('pago-nota').value.trim();
-  if(!fecha||isNaN(importe)||importe<=0){
-    const err=document.getElementById('pago-err');err.classList.remove('hidden');err.textContent='Completá fecha e importe (mayor a 0)';
+  const liq=document.getElementById('pago-liq').value;
+  if(!fecha||isNaN(importe)||importe<=0||!liq){
+    const err=document.getElementById('pago-err');err.classList.remove('hidden');err.textContent='Completá fecha, mes de comisión e importe (mayor a 0)';
     return null;
   }
-  return {fecha,importe,nota:nota||null};
+  return {fecha,importe,nota:nota||null,liquidacion_id:Number(liq)};
 }
-function registrarPago(vendedorId){
+function textoMesPago(liqId){
+  const l=(DB.liquidaciones||[]).find(x=>x.id===liqId);
+  return l?MESES[l.mes-1]+' '+l.anio:'<span style="color:#c62828">— sin asignar —</span>';
+}
+// Opciones del selector "Mes de comisión que paga": las liquidaciones cargadas (la más nueva arriba),
+// con el saldo que le queda al vendedor en cada una para ayudar a elegir.
+function opcionesMesPago(sel,saldos){
+  return '<option value="">— Elegir —</option>'+(DB.liquidaciones||[]).map(l=>{
+    const sd=saldos&&saldos[l.id]!=null?' · saldo '+fmt(saldos[l.id]):'';
+    return '<option value="'+l.id+'"'+(l.id===sel?' selected':'')+'>'+MESES[l.mes-1]+' '+l.anio+sd+'</option>';
+  }).join('');
+}
+// Saldo de comisión aprobada − pagada de un vendedor por liquidación (sin contar el pago que se está editando)
+async function saldosMesVendedor(nombre,excluirPagoId){
+  const enc=encodeURIComponent(nombre);
+  const [liqs,det,pagos]=await Promise.all([
+    sbFetch('liquidaciones?select=*&order=anio.desc,mes.desc'),
+    sbFetch('liquidacion_detalle?select=liquidacion_id,comision_a_pagar&aprobado=eq.true&vendedor_nombre=eq.'+enc),
+    sbFetch('pagos_vendedor?select=id,liquidacion_id,importe&vendedor_nombre=eq.'+enc),
+  ]);
+  DB.liquidaciones=liqs;
+  const s={};
+  det.forEach(r=>{s[r.liquidacion_id]=(s[r.liquidacion_id]||0)+(Number(r.comision_a_pagar)||0);});
+  pagos.forEach(p=>{if(p.id!==excluirPagoId&&p.liquidacion_id!=null)s[p.liquidacion_id]=(s[p.liquidacion_id]||0)-(Number(p.importe)||0);});
+  return s;
+}
+async function registrarPago(vendedorId){
   const v=DB.vendedores.find(x=>x.id===vendedorId);
   const hoy=new Date().toISOString().slice(0,10);
-  document.getElementById('modal').innerHTML=formPagoHtml('Registrar pago — '+esc(v.nombre_mostrar),{fecha:hoy,importe:'',nota:''},'confirmarPago('+vendedorId+')');
+  try{
+    const saldos=await saldosMesVendedor(v.nombre_mostrar,null);
+    document.getElementById('modal').innerHTML=formPagoHtml('Registrar pago — '+esc(v.nombre_mostrar),{fecha:hoy,importe:'',nota:'',liquidacion_id:null,saldos},'confirmarPago('+vendedorId+')');
+  }catch(e){alert('Error: '+e.message);}
 }
 async function confirmarPago(vendedorId){
   const v=DB.vendedores.find(x=>x.id===vendedorId);
@@ -1719,7 +1761,8 @@ async function editarPago(pagoId,vendedorId){
     const rows=await sbFetch('pagos_vendedor?id=eq.'+pagoId+'&select=*');
     const p=rows[0];
     if(!p)return;
-    document.getElementById('modal').innerHTML=formPagoHtml('Editar pago — '+esc(p.vendedor_nombre),{fecha:p.fecha,importe:String(p.importe).replace('.',','),nota:p.nota||''},'confirmarEdicionPago('+pagoId+','+vendedorId+')');
+    const saldos=await saldosMesVendedor(p.vendedor_nombre,p.id);
+    document.getElementById('modal').innerHTML=formPagoHtml('Editar pago — '+esc(p.vendedor_nombre),{fecha:p.fecha,importe:String(p.importe).replace('.',','),nota:p.nota||'',liquidacion_id:p.liquidacion_id,saldos},'confirmarEdicionPago('+pagoId+','+vendedorId+')');
     previewImportePago();
   }catch(e){alert('Error: '+e.message);}
 }
