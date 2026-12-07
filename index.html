@@ -771,7 +771,7 @@ async function rHistorialTab(){
       sbFetch('liquidaciones?select=*&order=anio.desc,mes.desc'),
       sbFetch('liquidacion_vendedores?select=liquidacion_id,vendedor_nombre,estado,pagado'),
       sbFetch('liquidacion_detalle?select=liquidacion_id,vendedor_nombre,comision_a_pagar,aprobado'),
-      sbFetch('pagos_vendedor?select=importe'),
+      sbFetch('pagos_vendedor?select=vendedor_nombre,importe'),
     ]);
     DB.liquidaciones=liqs;
     const recibos=contarRecibos(detalle);
@@ -784,6 +784,7 @@ async function rHistorialTab(){
     });
     HIST_MESES=calcHistorialMeses(liqs,grupos,detalle);
     const kpi=calcKpisHistorial(HIST_MESES,pagos);
+    const mesDe={};HIST_MESES.forEach(m=>{mesDe[m.id]=m;});
     document.getElementById('mc').innerHTML=`
       <h2 class="section-title">Historial de Liquidaciones</h2>
       <div class="kpi-grid">
@@ -791,11 +792,12 @@ async function rHistorialTab(){
         <div class="metric"><div class="metric-label">Aprobado a pagar</div><div class="metric-value" style="color:${kpi.aPagar<0?'#c62828':'#2a7a0a'}">${fmt(kpi.aPagar)}</div><div class="small">aprobado ${fmt(kpi.aprobado)} − pagado ${fmt(kpi.pagado)}</div></div>
         <div class="metric"><div class="metric-label">Pagado (pagos registrados)</div><div class="metric-value" style="color:#6a1b9a">${fmt(kpi.pagado)}</div></div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>Período</th><th>Estado (por vendedor)</th><th>Cargado por</th><th>Fecha de carga</th><th></th></tr></thead>
-      <tbody>${liqs.length===0?'<tr><td colspan="5" class="small" style="white-space:normal">Todavía no se cargó ninguna liquidación.</td></tr>':liqs.map(l=>`
+      <div class="table-wrap"><table><thead><tr><th>Período</th><th>Estado (por vendedor)</th><th style="text-align:right">Pendiente de aprobar</th><th style="text-align:right">Aprobado a pagar</th><th style="text-align:right" title="Pagos registrados en Vendedores, imputados a la comisión aprobada más vieja de cada vendedor">Pagado (pagos registrados)</th><th>Cargado por</th><th>Fecha de carga</th><th></th></tr></thead>
+      <tbody>${liqs.length===0?'<tr><td colspan="8" class="small" style="white-space:normal">Todavía no se cargó ninguna liquidación.</td></tr>':liqs.map(l=>`
         <tr style="cursor:pointer" onclick="verLiquidacion(${l.id})">
           <td><b>${MESES[l.mes-1]} ${l.anio}</b></td>
           <td>${badgeResumenGrupos(resumenPorLiq[l.id])}</td>
+          ${celdasPeriodoHistorial(mesDe[l.id])}
           <td>${esc(l.cargado_por||'—')}</td>
           <td>${new Date(l.created_at).toLocaleDateString('es-AR')}</td>
           <td><button onclick="event.stopPropagation();verLiquidacion(${l.id})">Ver →</button></td>
@@ -842,7 +844,8 @@ function calcHistorialMeses(liqs,grupos,detalle){
   };
   const meses=liqs.slice().sort((a,b)=>a.anio-b.anio||a.mes-b.mes).map(l=>({
     id:l.id,etiqueta:MESES[l.mes-1].slice(0,3)+' '+String(l.anio).slice(2),titulo:MESES[l.mes-1]+' '+l.anio,
-    porEstado:{pendiente:0,aprobada:0,pagada:0,rechazada:0},porVendedor:{},total:0
+    porEstado:{pendiente:0,aprobada:0,pagada:0,rechazada:0},porVendedor:{},total:0,
+    aprobadoPorVendedor:{},pagado:0
   }));
   const porId={};meses.forEach(m=>{porId[m.id]=m;});
   detalle.forEach(r=>{
@@ -853,13 +856,43 @@ function calcHistorialMeses(liqs,grupos,detalle){
     const pv=m.porVendedor[r.vendedor_nombre]||(m.porVendedor[r.vendedor_nombre]={monto:0,estado:est});
     pv.monto+=c;
     if(pv.estado!==est)pv.estado='parcial'; // el vendedor tiene recibos en estados distintos
+    if(est==='aprobada'||est==='pagada')m.aprobadoPorVendedor[r.vendedor_nombre]=(m.aprobadoPorVendedor[r.vendedor_nombre]||0)+c;
   });
   return meses;
+}
+// Los pagos registrados (pagos_vendedor) no dicen a qué mes corresponden: para ver "Pagado" por
+// período se imputan, por vendedor, a su comisión aprobada más vieja primero. Lo que sobra (pagos
+// mayores a todo lo aprobado: adelantos, comisiones de antes de agosto) va al período más reciente,
+// así la suma por período coincide con los totales de arriba.
+function imputarPagosHistorial(meses,pagos){
+  meses.forEach(m=>{m.pagado=0;});
+  if(!meses.length)return;
+  const porVendedor={};
+  pagos.forEach(p=>{porVendedor[p.vendedor_nombre]=(porVendedor[p.vendedor_nombre]||0)+(Number(p.importe)||0);});
+  Object.entries(porVendedor).forEach(([v,total])=>{
+    let resto=total;
+    meses.forEach(m=>{
+      const ap=m.aprobadoPorVendedor[v]||0;
+      const x=Math.min(resto,ap);
+      if(x>0){m.pagado+=x;resto-=x;}
+    });
+    if(resto>0.005)meses[meses.length-1].pagado+=resto;
+  });
+}
+function celdasPeriodoHistorial(m){
+  if(!m)return '<td></td><td></td><td></td>';
+  const aprobado=m.porEstado.aprobada+m.porEstado.pagada;
+  const aPagar=aprobado-m.pagado;
+  const td=(v,color,extra)=>'<td style="text-align:right;color:'+color+'">'+fmt(v)+(extra||'')+'</td>';
+  return td(m.porEstado.pendiente,m.porEstado.pendiente>0.5?'#f57f17':'#999')
+    +td(aPagar,aPagar<-0.5?'#c62828':aPagar>0.5?'#2a7a0a':'#999',aprobado>0.5?'<div class="small">aprobado '+fmt(aprobado)+'</div>':'')
+    +td(m.pagado,m.pagado>0.5?'#6a1b9a':'#999');
 }
 function calcKpisHistorial(meses,pagos){
   const pendiente=meses.reduce((a,m)=>a+m.porEstado.pendiente,0);
   const aprobado=meses.reduce((a,m)=>a+m.porEstado.aprobada+m.porEstado.pagada,0);
   const pagado=pagos.reduce((a,p)=>a+(p.importe||0),0);
+  imputarPagosHistorial(meses,pagos);
   return {pendiente,aprobado,pagado,aPagar:aprobado-pagado};
 }
 function fmtCorto(v){
