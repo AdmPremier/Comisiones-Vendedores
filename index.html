@@ -1614,19 +1614,33 @@ async function rVendedoresTab(){
     pagos.forEach(p=>{pagadoPorVendedor[p.vendedor_nombre]=(pagadoPorVendedor[p.vendedor_nombre]||0)+p.importe;});
 
     const vendedores=DB.vendedores.filter(v=>v.activo);
-    if(VEND_FILTRO&&!vendedores.some(v=>v.nombre_mostrar===VEND_FILTRO))VEND_FILTRO='';
+    // Solo en este listado: los vendedores con el mismo nombre y distinto % ("Ruben (7,5%)" y
+    // "Ruben (10%)") son la misma persona y se les paga el total → una sola fila con la suma.
+    // Todo lo demás (liquidaciones, ficha, pagos) sigue por separado.
+    const personas=[],porPersona={};
+    vendedores.forEach(v=>{
+      const m=String(v.nombre_mostrar).match(/^(.*\S)\s*\(\s*\d+(?:[.,]\d+)?\s*%\s*\)$/);
+      const nombre=m?m[1]:v.nombre_mostrar;
+      let pe=porPersona[nombre];
+      if(!pe){pe=porPersona[nombre]={nombre,vends:[],acum:0,pagado:0};personas.push(pe);}
+      pe.vends.push(v);
+      pe.acum+=acumPorVendedor[v.nombre_mostrar]||0;
+      pe.pagado+=pagadoPorVendedor[v.nombre_mostrar]||0;
+    });
+    if(VEND_FILTRO&&!personas.some(pe=>pe.nombre===VEND_FILTRO))VEND_FILTRO='';
     document.getElementById('mc').innerHTML=`
       <h2 class="section-title">Vendedores — Cuenta Corriente</h2>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
         <label for="vend-filtro" style="font-size:13px;color:#666">Vendedor:</label>
         <select id="vend-filtro" style="width:auto;min-width:220px" onchange="filtrarVendedores(this.value)">
-          <option value="">Todos</option>${vendedores.map(v=>'<option value="'+esc(v.nombre_mostrar)+'"'+(v.nombre_mostrar===VEND_FILTRO?' selected':'')+'>'+esc(v.nombre_mostrar)+'</option>').join('')}
+          <option value="">Todos</option>${personas.map(pe=>'<option value="'+esc(pe.nombre)+'"'+(pe.nombre===VEND_FILTRO?' selected':'')+'>'+esc(pe.nombre)+'</option>').join('')}
         </select>
       </div>
       <div class="table-wrap"><table><thead><tr><th>Vendedor</th><th>%</th><th>Comisión acumulada (aprobada)</th><th>Pagado</th><th>Saldo</th><th></th></tr></thead>
-      <tbody>${vendedores.map(v=>{
-        const acum=acumPorVendedor[v.nombre_mostrar]||0,pagado=pagadoPorVendedor[v.nombre_mostrar]||0,saldo=acum-pagado;
-        return '<tr class="vend-fila" data-vendedor="'+esc(v.nombre_mostrar)+'"'+(VEND_FILTRO&&v.nombre_mostrar!==VEND_FILTRO?' style="display:none"':'')+'><td>'+esc(v.nombre_mostrar)+'</td><td>'+v.pct_comision+'%</td><td>'+fmt(acum)+'</td><td>'+fmt(pagado)+'</td><td class="'+(saldo>0?'saldo-pos':'saldo-zero')+'">'+fmt(saldo)+'</td><td><button onclick="verVendedor('+v.id+')">Ver →</button></td></tr>';
+      <tbody>${personas.map(pe=>{
+        const saldo=pe.acum-pe.pagado,varios=pe.vends.length>1;
+        const botones=pe.vends.map(v=>'<button onclick="verVendedor('+v.id+')">Ver'+(varios?' '+v.pct_comision+'%':'')+' →</button>').join(' ');
+        return '<tr class="vend-fila" data-vendedor="'+esc(pe.nombre)+'"'+(VEND_FILTRO&&pe.nombre!==VEND_FILTRO?' style="display:none"':'')+'><td>'+esc(pe.nombre)+(varios?'<div class="small">suma '+pe.vends.map(v=>esc(v.nombre_mostrar)).join(' + ')+'</div>':'')+'</td><td>'+pe.vends.map(v=>v.pct_comision+'%').join(' + ')+'</td><td>'+fmt(pe.acum)+'</td><td>'+fmt(pe.pagado)+'</td><td class="'+(saldo>0?'saldo-pos':'saldo-zero')+'">'+fmt(saldo)+'</td><td style="white-space:nowrap">'+botones+'</td></tr>';
       }).join('')}</tbody></table></div>
     `;
   }catch(e){document.getElementById('mc').innerHTML='<div class="loading" style="color:#c00">Error: '+esc(e.message)+'</div>';}
